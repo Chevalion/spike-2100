@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>SPIKE 2100 — Prototype v4</title>
+<title>SPIKE 2100 — Prototype v5</title>
 <style>
   html,body{margin:0;padding:0;background:#101418;height:100%;overflow:hidden;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;}
   #wrap{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#101418;}
@@ -25,6 +25,13 @@
   #btnDive{left:79.69%;top:83.33%;width:5.625%;aspect-ratio:1;}
   #btnDive .blabel{font-size:18px;}
   #btnDive .bsub{font-size:11px;}
+  /* v5: SPECIAL is a modifier, not a verb. Sits above DIVE in the reverse-L. */
+  #btnSpecial{left:79.69%;top:68.5%;width:5.625%;aspect-ratio:1;}
+  #btnSpecial .blabel{font-size:11px;letter-spacing:.4px;}
+  #btnSpecial.armed{opacity:1;border-color:#00E5FF;box-shadow:0 0 12px rgba(0,229,255,.55);}
+  #btnSpecial.armed.slam{border-color:#FF4D8D;box-shadow:0 0 14px rgba(255,77,141,.65);}
+  .vbtn .pip{position:absolute;top:6px;right:6px;width:8px;height:8px;border-radius:50%;background:#FF4D8D;display:none;}
+  .vbtn.pipon .pip{display:block;}
   #btnSelector svg{width:56%;height:56%;pointer-events:none;}
   #btnSelector .swlabel{font:bold 9px system-ui,sans-serif;color:#fff;line-height:1;margin-top:2px;pointer-events:none;}
   #joyBase{position:absolute;width:110px;height:110px;border-radius:50%;border:2px solid rgba(0,229,255,.5);
@@ -66,6 +73,7 @@
   <div id="btnAction" class="vbtn dim" aria-label="ACTION"><span class="blabel" id="actionWord">READY</span><span class="bsub" id="actionSub"></span></div>
   <div id="btnSelector" class="vbtn" aria-label="SELECTOR"><svg viewBox="0 0 64 64"><g stroke="#fff" stroke-width="5" stroke-linecap="round" fill="none"><path d="M48 22 A18 18 0 1 0 50 34"/><polyline points="50,24 50,36 40,32"/></g><circle cx="32" cy="32" r="6" fill="#00E5FF"/></svg><span class="swlabel">SWITCH</span></div>
   <div id="btnDive" class="vbtn dim" aria-label="DIVE"><span class="blabel">DIVE</span><span class="bsub">SAVE</span></div>
+  <div id="btnSpecial" class="vbtn dim" aria-label="SPECIAL"><span class="blabel">SPECIAL</span><span class="bsub">MOD</span></div>
   <div id="builder"></div>
 </div></div>
 <script>
@@ -481,7 +489,7 @@ var SPIKE2100 = (function () {
       stumbleT: 0, dive: null, squashT: 0, charge: 0
     };
   }
-  function newMatch(squadP, squadA, seed) {
+  function newMatch(squadP, squadA, seed, mode) {
     var athletes = [];
     for (var i = 0; i < 3; i++) athletes.push(makeAthlete(0, i, squadP[i]));
     for (var j = 0; j < 3; j++) athletes.push(makeAthlete(1, j, squadA[j]));
@@ -531,7 +539,24 @@ var SPIKE2100 = (function () {
         selectorPresses: 0,
         matchWins: [0, 0]
       },
-      matchOver: false, winner: -1, serveCount: 0
+      matchOver: false, winner: -1, serveCount: 0,
+      // v5: EASY keeps v4 teammate AI. MANUAL turns off team-0 auto touches.
+      playMode: mode === 'manual' ? 'manual' : 'easy',
+      v5: {
+        charges: [
+          { pass: 0, slam: 0, block: 0, dive: 0 },
+          { pass: 0, slam: 0, block: 0, dive: 0 }
+        ],
+        specialAt: -10000,
+        fireSlam: false,
+        answerBlock: false,
+        answerDive: false,
+        diveBoost: false,
+        slowPass: false,
+        telegraph: null
+      },
+      v5cut: null,
+      v5go: null
     };
     startServeWindup(st);
     return st;
@@ -655,11 +680,18 @@ var SPIKE2100 = (function () {
     ev(state, 'selector', { selected: state.selected });
   }
   function setPhase(state, phase, dur) {
+    if (state.v5 && state.v5._phaseDur) { dur = state.v5._phaseDur; state.v5._phaseDur = 0; }
     var changed = state.phase !== phase;
     state.phase = phase; state.phaseT = 0; state.phaseDur = dur;
     if (changed && !state.selectorOverride) autoSelect(state); // v4 (15 §1.2): manual switch sticks across phase changes
   }
   function setFlight(state, x0, y0, z0, x1, y1, z1, durMs, apex) {
+    if (state.v5 && state.v5.slowPass) {
+      durMs = Math.round(durMs * 1.45);
+      state.v5.slowPass = false;
+      state.v5._phaseDur = durMs;
+      state.callout = { text: 'SPECIAL PASS', t: 0, dur: 800, size: 40, color: '#00E5FF' };
+    }
     state.flight = { x0: x0, y0: y0, z0: z0, x1: x1, y1: y1, z1: z1, dur: durMs, apex: apex, t: 0 };
     state.ball.trail = [];
   }
@@ -703,7 +735,7 @@ var SPIKE2100 = (function () {
     state.scorePop = { team: winnerTeam, t: state.timeMs };
     state.touchFlash = reason === 'four-hits' ? 700 : 0;
     state.serving = winnerTeam;
-    ev(state, 'point', { winner: winnerTeam, pts: pts, reason: reason, score: [state.score[0], state.score[1]] });
+    ev(state, 'point', { winner: winnerTeam, pts: pts, reason: reason, score: [state.score[0], state.score[1]], perfectSpike: !!state.perfectSpike });
     state.emote = state.point.emote;
     state.emoteT = 0;
     setPhase(state, 'pointRes', 400);
@@ -1106,7 +1138,11 @@ var SPIKE2100 = (function () {
     if (state.lastTouchTeam !== 0) return null;
     var L = null;
     if (state.phase === 'freeBallFlight' || state.phase === 'freeBallArrive') {
-      if (state.freeBall && state.freeBall.team === 0) L = state.freeBall.target;
+      if (state.freeBall && state.freeBall.team === 0) {
+        // v5 phantom fix: a dive-save lob already aimed at a teammate is not a ball leaving play.
+        if (state.freeBall.kind === 'dive') return null;
+        L = state.freeBall.target;
+      }
     } else if (state.phase === 'looseBall') {
       if (state.loose && state.loose.team === 0) L = { x: state.ball.x, z: state.ball.z };
     } else if (state.phase === 'digFlight') {
@@ -1239,6 +1275,14 @@ var SPIKE2100 = (function () {
       v = Math.min(v * V2.servePerfectMult, 24);
       state.spikePlan.powerSlam = true;
     }
+    // v5 special slam stacks on POWER (x1.20) — it does not replace it.
+    if (state.v5 && state.v5.fireSlam) {
+      state.v5.fireSlam = false;
+      v = Math.min(v * 1.25, 24);
+      state.spikePlan.specialSlam = true;
+      var spkBig = teamSpiker(state, atk);
+      if (spkBig) spkBig.v5big = 1100;
+    }
     if (perfectSpike) {
       v = Math.min(v + V2.perfectSpikeVelBonus, 24);
       state.perfectSpike = true;
@@ -1253,6 +1297,12 @@ var SPIKE2100 = (function () {
       state.flashBall = 1;
       state.sleepMs = 120; state.shake = 5; state.shakeT = 250;
       ev(state, 'powerSlam', {}); // v3: dedicated cue (deeper thump + riser), not thumpPerfect
+    }
+    if (state.spikePlan.specialSlam) {
+      state.callout = { text: powerSlam ? 'SPECIAL SLAM!' : 'SPECIAL SLAM!', t: 0, dur: 900, size: 48, color: '#FF4D8D' };
+      state.flashBall = 1;
+      state.sleepMs = 120; state.shake = 6; state.shakeT = 250;
+      ev(state, 'powerSlam', {});
     }
     var dur = 7000 / v;
     state.spikePlan.contactT = state.timeMs + dur;
@@ -1278,6 +1328,39 @@ var SPIKE2100 = (function () {
     d.blockResolved = true;
     var blk = teamBlocker(state, def);
     var plan = state.spikePlan;
+    // v5: a special slam is only stopped by a special block or a special low save.
+    if (plan && plan.specialSlam) {
+      if (state.v5 && state.v5.answerBlock) {
+        state.v5.answerBlock = false;
+        state.lastTouchTeam = def;
+        d.blockOutcome = 'roof';
+        state.telemetry.blocksRoofed++;
+        if (blk) { blk.pose = 'block'; blk.jumpY = hJump(blk.eff.J) * 1.25; blk.v5big = 700; }
+        ev(state, 'block', { team: def, kind: 'roof' });
+        ev(state, 'blockRoof', {});
+        startRoof(state);
+        return;
+      }
+      if (state.v5 && state.v5.answerDive) {
+        state.v5.answerDive = false;
+        var dvS = bestDiver(state, def, plan.landing);
+        if (dvS) {
+          d.divePress = { t: state.timeMs, stickX: 0, stickZ: 0, holdMs: 0, special: true };
+          dvS.dive = { x0: dvS.x, z0: dvS.z, x1: clamp(plan.landing.x, -0.55, 18.55), z1: clamp(plan.landing.z, -0.55, 9.55), t: 0, dur: 220 };
+          dvS.pose = 'dive';
+          dvS.v5big = 600;
+        }
+        d.blockOutcome = 'special-dive';
+        return;
+      }
+      d.blockOutcome = 'blown';
+      return;
+    }
+    if (state.v5 && state.defense && state.defense.specialBlock) {
+      plan.wBlock = plan.wBlock * 1.6;
+      if (blk) blk.jumpY = Math.max(blk.jumpY || 0, hJump(blk.eff.J) * 1.2);
+      state.defense.specialBlock = false;
+    }
     var wB = plan.wBlock;
     // Player block press (controlled blocker). Judged on the buffered error (effErrMs):
     // a press up to 100 ms before the clean window opens counts at the window edge (09 §5.4).
@@ -1577,7 +1660,18 @@ var SPIKE2100 = (function () {
     var diver = routeDive(state, state.defense.divePress);
     if (diver) {
       var L = state.spikePlan.landing;
-      diver.dive = { x0: diver.x, z0: diver.z, x1: clamp(L.x, -0.55, 18.55), z1: clamp(L.z, -0.55, 9.55), t: 0, dur: V2.diveTravelMs };
+      var x1 = clamp(L.x, -0.55, 18.55), z1 = clamp(L.z, -0.55, 9.55);
+      var durD = V2.diveTravelMs;
+      if (state.v5 && state.v5.diveBoost) {
+        state.v5.diveBoost = false;
+        var dx = x1 - diver.x, dz = z1 - diver.z;
+        var len = Math.sqrt(dx * dx + dz * dz) || 1;
+        x1 = clamp(x1 + dx / len * 0.9, -0.55, 18.55);
+        z1 = clamp(z1 + dz / len * 0.9, -0.55, 9.55);
+        durD = 220;
+        diver.v5big = 600;
+      }
+      diver.dive = { x0: diver.x, z0: diver.z, x1: x1, z1: z1, t: 0, dur: durD };
       diver.pose = 'dive';
       state.aiFlash = null;
       ev(state, 'divePress', {}); // v4: player DIVE press whoosh at lunge start (once — the
@@ -1778,11 +1872,71 @@ var SPIKE2100 = (function () {
   // input: {stick:{x,z}, aimCycle:-1|0|1,
   //   pass:{down,up,held}, slam:{down,up,held}, dive:{down,up,held}, block:{down}, selector:bool}
   // down/up are edge events; held = current hold duration in ms (for charge display).
+  function v5View(team, kind) {
+    var ph = Math.round(720 * (kind === 'slam' ? 0.92 : 0.84));
+    var pw = Math.round(1280 * 0.28);
+    var px = team === 1 ? Math.round(1280 * 0.66) : Math.round(1280 * 0.06);
+    var py = Math.round(720 * 0.96 - ph);
+    if (py < 8) py = 8;
+    return { x: px, y: py, w: pw, h: ph };
+  }
+  function v5Armed(state, team, key) {
+    return !!(state.v5 && state.v5.charges[team] && state.v5.charges[team][key] >= 100);
+  }
+  function v5Mod(state) {
+    return !!(state.v5 && state.timeMs - state.v5.specialAt <= 300);
+  }
+  // Cut-in plays first (0.46 s, rally frozen). The action runs when it ends.
+  // SPECIAL with that action unarmed is a no-op: fn() runs as the normal action.
+  function v5MaybeCut(state, kind, team, actor, fn) {
+    if (v5Mod(state) && v5Armed(state, team, kind) && !state.v5cut) {
+      state.v5.charges[team][kind] = 0;
+      if (kind === 'slam') state.v5.fireSlam = true;
+      if (kind === 'dive') state.v5.diveBoost = true;
+      if (kind === 'pass') state.v5.slowPass = true;
+      if (kind === 'block' && state.defense) state.defense.specialBlock = true;
+      state.v5cut = { t: 0, kind: kind, team: team, actor: actor, view: v5View(team, kind) };
+      state.v5go = fn;
+      ev(state, 'specialActivate', { kind: kind, team: team });
+      return true;
+    }
+    fn();
+    return false;
+  }
   function stepRally(state, dt, input) {
     if (state.matchOver || state.screen !== 'match') return state;
     // Hit-stop sleep (09 §5.2): game time freezes (rendering continues); one frame for passes.
     if (state.sleepMs > 0) { state.sleepMs -= dt; return state; }
     input = input || {};
+    // v5 cut-in: the rally clock stops. A special slam can still be answered
+    // during the freeze (special block / special dive). Then the hit lands.
+    if (state.v5cut) {
+      if (state.v5cut.kind === 'slam') {
+        var defC = state.defend;
+        if (defC === 0 && input.block && input.block.down && v5Mod(state) && v5Armed(state, 0, 'block')) {
+          state.v5.charges[0].block = 0;
+          state.v5.answerBlock = true;
+        }
+        if (defC === 0 && ((input.dive && input.dive.down) || (input.pass && input.pass.down)) && v5Mod(state) && v5Armed(state, 0, 'dive')) {
+          state.v5.charges[0].dive = 0;
+          state.v5.answerDive = true;
+        }
+        if (defC === 1 && v5Armed(state, 1, 'block')) {
+          state.v5.charges[1].block = 0;
+          state.v5.answerBlock = true;
+        } else if (defC === 1 && v5Armed(state, 1, 'dive')) {
+          state.v5.charges[1].dive = 0;
+          state.v5.answerDive = true;
+        }
+      }
+      state.v5cut.t += dt;
+      if (state.v5cut.t < 460) return state;
+      var goCut = state.v5go;
+      state.v5cut = null;
+      state.v5go = null;
+      if (goCut) goCut();
+      return state;
+    }
     var stick = input.stick || { x: 0, z: 0 };
     state.timeMs += dt;
     if (state.shakeT > 0) { state.shakeT -= dt; if (state.shakeT <= 0) state.shake = 0; }
@@ -1804,6 +1958,7 @@ var SPIKE2100 = (function () {
       if (a.stumbleT > 0) a.stumbleT -= dt;
       if (a.giant) a.giantT += dt;
       if (a.squashT > 0) a.squashT -= dt;
+      if (a.v5big > 0) a.v5big -= dt;
       // Dive animation advance (pure): diver glides from launch to landing over 300 ms.
       if (a.dive) {
         a.dive.t += dt;
@@ -1868,11 +2023,11 @@ var SPIKE2100 = (function () {
         state.serveFill = clamp(state.held.slam / V2.serveFillMs * 100, 0, 100);
         strikeServe(state);
       } else if (state.phase === 'spikeWindup' && state.attack === 0 && !state.special) {
-        // Perfect spike: SLAM RELEASE inside ±75 ms of the jump apex (windup end = apex, 11 §1.3).
-        // A Giant spike can never also be a perfect spike (no double-counting the Giant bonus).
-        // An auto-fired spike (still holding at windup end) is NEVER perfect (C-12).
-        var perfect = !state.giant && Math.abs(state.phaseT - 350) <= V2.perfectSpikeWindowMs; // v3: windup 400 -> 350
-        startSpikeFlight(state, state.held.slam, perfect);
+        var perfect = !state.giant && Math.abs(state.phaseT - 350) <= V2.perfectSpikeWindowMs;
+        var spkCut = teamSpiker(state, 0);
+        v5MaybeCut(state, 'slam', 0, spkCut, function () {
+          startSpikeFlight(state, state.held.slam, perfect);
+        });
       }
     }
     // --- AI special commits ---
@@ -1919,14 +2074,13 @@ var SPIKE2100 = (function () {
             // Commit window: netCrossing-600 ms through netCrossing+200 ms. A press before the
             // window opens is ignored (there is no spike to block yet), not a whiff.
             if (errB >= -600 && errB <= 200) {
-              // 100 ms input buffer (09 §5.4): a press up to 100 ms before the clean window
-              // opens counts at the window edge (well-timed). The raw error is kept for
-              // telemetry; the buffered error drives the judgment.
               var effB = errB < -wB && errB >= -(wB + V2.inputBufferMs) ? -wB : errB;
-              state.defense.blockPress = { t: state.timeMs, errMs: errB, effErrMs: effB };
-              state.telemetry.timingErrors.block.push(errB);
-              blk.pose = 'block';
-              blk.jumpY = hJump(blk.eff.J);
+              v5MaybeCut(state, 'block', 0, blk, function () {
+                state.defense.blockPress = { t: state.timeMs, errMs: errB, effErrMs: effB };
+                state.telemetry.timingErrors.block.push(errB);
+                blk.pose = 'block';
+                blk.jumpY = hJump(blk.eff.J);
+              });
             }
           }
           // BLOCK press while controlling the back athlete: ignored, no penalty (09 §3.2).
@@ -1942,7 +2096,8 @@ var SPIKE2100 = (function () {
         if (V3_PARKED.specials && state.special && state.special.kind === 'S3' && state.special.stage === 'cue' && state.special.team === 0 && state.timeMs - state.special.cueAt <= 800) {
           startMeter(state, state.special); // player Libero commits Boomerang (DIVE = armed verb)
         } else if (rescueLanding(state) && !state.defense.divePress) {
-          doDivePress(state, stick.x, stick.z);
+          var diveActor = controlledAthlete(state);
+          v5MaybeCut(state, 'dive', 0, diveActor, function () { doDivePress(state, stick.x, stick.z); });
         }
         // Press outside rescue context: nothing (09 §3.3) — no dive, no whiff, no stumble.
       } else if ((state.phase === 'freeBallFlight' || state.phase === 'looseBall' || state.phase === 'digFlight') &&
@@ -1979,9 +2134,8 @@ var SPIKE2100 = (function () {
         var L2 = rr.landing || { x: teamReceiver(state, 0).x, z: teamReceiver(state, 0).z };
         if (selR && dist2(selR.x, selR.z, L2.x, L2.z) <= rDig(selR.eff.D, selR.sliders.l)) {
           var be2 = bufferedEdge(e2, rr.wPerfect);
-          if (Math.abs(be2) <= rr.wPerfect) resolveReceive(state, 'perfect', e2);
-          else if (Math.abs(bufferedEdge(e2, rr.wGood)) <= rr.wGood) resolveReceive(state, 'good', e2);
-          else resolveReceive(state, 'late', e2);
+          var qR = Math.abs(be2) <= rr.wPerfect ? 'perfect' : (Math.abs(bufferedEdge(e2, rr.wGood)) <= rr.wGood ? 'good' : 'late');
+          v5MaybeCut(state, 'pass', 0, selR, function () { resolveReceive(state, qR, e2); });
         }
         // Controlled athlete out of range: press does nothing (ball may still land -> miss).
       } else if (state.phase === 'spikeFlight' && state.defend === 0 && state.defense && !state.defense.digPress && state.spikePlan) {
@@ -1989,8 +2143,10 @@ var SPIKE2100 = (function () {
         var selD = controlledAthlete(state);
         var L3 = state.spikePlan.landing;
         if (selD && dist2(selD.x, selD.z, L3.x, L3.z) <= rDig(selD.eff.D, selD.sliders.l)) {
-          state.defense.digPress = { t: state.timeMs, errMs: e3, who: selD };
-          state.telemetry.timingErrors.dig.push(e3);
+          v5MaybeCut(state, 'pass', 0, selD, function () {
+            state.defense.digPress = { t: state.timeMs, errMs: e3, who: selD };
+            state.telemetry.timingErrors.dig.push(e3);
+          });
         }
       } else if (state.phase === 'freeBallArrive' && state.freeBall && !state.freeBall.resolved) {
         var fb = state.freeBall;
@@ -2008,7 +2164,7 @@ var SPIKE2100 = (function () {
           if (q4 !== 'late' && fb.kind === 'partial' && fb.team === 0 && selF.slot !== 2) {
             if (stick.x > 0.3) freeBallOverNet(state, 0, selF);
             else freeBallToBack(state, 0, selF, q4);
-          } else resolveFreeBall(state, q4, e4);
+          } else v5MaybeCut(state, 'pass', 0, selF, function () { resolveFreeBall(state, q4, e4); });
         }
       } else if (state.phase === 'looseBall' && state.loose && state.loose.team === 0) {
         // Second dig of a loose ball (touch +1; the set then makes the spike attempt touch 4 -> fault).
@@ -2028,6 +2184,8 @@ var SPIKE2100 = (function () {
         }
       }
     }
+    // v5: a cut-in opened this frame. Freeze before the phase clock moves.
+    if (state.v5cut && state.v5cut.t === 0) return state;
     // --- phase advance ---
     state.phaseT += dt;
     if (state.special && state.special.stage === 'slow') state.special.t += dt;
@@ -2104,7 +2262,7 @@ var SPIKE2100 = (function () {
         // v4 autonomous PASS (15 §2.5): serve receive arriving at a NON-controlled teammate's
         // feet while the player did nothing — that teammate plays it (never perfect, once per
         // ball, never as a third touch). The player's press / held PASS above wins.
-        if (r && !r.resolved && (1 - state.serving) === 0 && !r.aiActed && state.timeMs >= r.arrivalT &&
+        if (state.playMode !== 'manual' && r && !r.resolved && (1 - state.serving) === 0 && !r.aiActed && state.timeMs >= r.arrivalT &&
             state.touches[0] < 2) {
           var LP = r.landing || { x: teamReceiver(state, 0).x, z: teamReceiver(state, 0).z };
           var selP = controlledAthlete(state);
@@ -2159,11 +2317,25 @@ var SPIKE2100 = (function () {
           state.defense.aiBlockCommitted = true;
           var blkC = teamBlocker(state, state.defend);
           var playerCtrl = (state.defend === 0 && blkC && state.athletes.indexOf(blkC) === state.selected);
-          state.defense.aiBlockWillAct = !!blkC && !playerCtrl && blockerInPosition(state, blkC);
+          state.defense.aiBlockWillAct = !!blkC && !playerCtrl && blockerInPosition(state, blkC) && (state.playMode !== 'manual' || state.defend !== 0);
+        }
+        if (state.attack === 1 && state.phaseT >= state.phaseDur - 200 && v5Armed(state, 1, 'slam')) {
+          var spkTel = teamSpiker(state, 1);
+          state.v5.telegraph = { idx: state.athletes.indexOf(spkTel), t: state.phaseT };
         }
         // Spike fires on SLAM release; otherwise auto at windup end (never perfect, C-12).
         if (state.phaseT >= state.phaseDur) {
           if (state.special && (state.special.stage === 'slow' || state.special.stage === 'meter')) break;
+          if (state.attack === 1 && v5Armed(state, 1, 'slam') && !state.v5cut) {
+            state.v5.charges[1].slam = 0;
+            state.v5.fireSlam = true;
+            var spkAi = teamSpiker(state, 1);
+            state.v5.telegraph = null;
+            state.v5cut = { t: 0, kind: 'slam', team: 1, actor: spkAi, view: v5View(1, 'slam') };
+            state.v5go = function () { startSpikeFlight(state, 0, false); };
+            ev(state, 'specialActivate', { kind: 'slam', team: 1 });
+            break;
+          }
           startSpikeFlight(state, state.held.slam, false);
         }
         break;
@@ -2185,7 +2357,7 @@ var SPIKE2100 = (function () {
         // AI auto-dive (09 §4.3, 11 §1.6): when the ball is 150 ms from landing, the rescue
         // context is active, and the player has not pressed DIVE, the AI dives with the best
         // candidate (usually the back — "the back got my back"). Soft save only, once per ball.
-        if (state.defend === 0 && state.defense && !state.defense.divePress && !state.defense.aiActed &&
+        if (state.playMode !== 'manual' && state.defend === 0 && state.defense && !state.defense.divePress && !state.defense.aiActed &&
             state.spikePlan && state.timeMs >= state.spikePlan.contactT - V2.autoDiveGraceMs && rescueContext(state)) {
           var adv = bestDiver(state, 0, state.spikePlan.landing);
           if (adv) {
@@ -2216,7 +2388,7 @@ var SPIKE2100 = (function () {
       }
       case 'freeBallFlight':
         // v4 DIVE-B auto-dive (§3.4): ball going out after our last touch — closest diver goes.
-        if (!state.diveBPress && state.phaseT >= 100 && lastTouchSaveContext(state)) {
+        if (state.playMode !== 'manual' && !state.diveBPress && state.phaseT >= 100 && lastTouchSaveContext(state)) {
           var LBF = lastTouchSaveLanding(state);
           var dvF = LBF && bestDiver(state, 0, LBF);
           if (dvF) recordDiveB(state, dvF, LBF, true);
@@ -2259,7 +2431,7 @@ var SPIKE2100 = (function () {
         // v4 autonomous PASS (15 §2.5): free ball arriving at a NON-controlled teammate's feet
         // while the player did nothing — that teammate plays it (never perfect, once per ball,
         // never as a third touch). Fires 300 ms into the window so the player gets the first half.
-        if (state.freeBall && !state.freeBall.resolved && state.freeBall.team === 0 &&
+        if (state.playMode !== 'manual' && state.freeBall && !state.freeBall.resolved && state.freeBall.team === 0 &&
             !state.freeBall.aiActed && state.timeMs >= state.freeBall.arrivalT + 300 &&
             state.touches[0] < 2) {
           var fbA = state.freeBall;
@@ -2293,7 +2465,7 @@ var SPIKE2100 = (function () {
         break;
       case 'looseBall':
         // v4 DIVE-B auto-dive (§3.4).
-        if (!state.diveBPress && state.phaseT >= 100 && lastTouchSaveContext(state)) {
+        if (state.playMode !== 'manual' && !state.diveBPress && state.phaseT >= 100 && lastTouchSaveContext(state)) {
           var LBL = lastTouchSaveLanding(state);
           var dvL = LBL && bestDiver(state, 0, LBL);
           if (dvL) recordDiveB(state, dvL, LBL, true);
@@ -2301,7 +2473,7 @@ var SPIKE2100 = (function () {
         // v4 autonomous PASS (15 §2.5): loose ball at a NON-controlled teammate's feet while
         // the player did nothing — that teammate digs it (once per ball, never a third touch).
         // Fires 200 ms into the window so the player gets the first chance.
-        if (state.loose && state.loose.team === 0 && !state.loose.aiActed && state.phaseT >= 200 &&
+        if (state.playMode !== 'manual' && state.loose && state.loose.team === 0 && !state.loose.aiActed && state.phaseT >= 200 &&
             state.touches[0] <= 1) {
           var selL2 = controlledAthlete(state);
           var ctrlInRangeL = selL2 && dist2(selL2.x, selL2.z, state.ball.x, state.ball.z) <= rDig(selL2.eff.D, selL2.sliders.l);
@@ -2344,7 +2516,7 @@ var SPIKE2100 = (function () {
         break;
       case 'digFlight':
         // v4 DIVE-B auto-dive (§3.4; unreachable in v3's clamped model — kept for completeness).
-        if (!state.diveBPress && state.phaseT >= 100 && lastTouchSaveContext(state)) {
+        if (state.playMode !== 'manual' && !state.diveBPress && state.phaseT >= 100 && lastTouchSaveContext(state)) {
           var LBD = lastTouchSaveLanding(state);
           var dvD = LBD && bestDiver(state, 0, LBD);
           if (dvD) recordDiveB(state, dvD, LBD, true);
@@ -2528,6 +2700,15 @@ var SPIKE2100 = (function () {
         }
       }
       // Opponent defending: unchanged (no drift in spikeFlight in v3).
+      // v5: on offense the uncontrolled back holds the receive spot, not a frozen base.
+      if (defF !== 0) {
+        for (var kAt = 0; kAt < 3; kAt++) {
+          var cAt = state.athletes[kAt];
+          if (kAt === state.selected || cAt.dive || cAt.stumbleT > 0) continue;
+          if (cAt.slot === 2) driftToward(state, cAt, 4.0, 4.5, dt);
+          else if (cAt !== spkF) driftToward(state, cAt, 7.5, coverZ(L2.z), dt);
+        }
+      }
     }
     if (state.phase === 'digFlight') {
       // NEW (§2.3): nearest non-controlled athlete to the dig target (the setter's feet);
@@ -8183,6 +8364,7 @@ window.MODEL_B64 = 'Z2xURgIAAAAMMhgAlKAEAEpTT057CiJhc3NldCI6IHsKImdlbmVyYXRvciI6
   var actionSub = document.getElementById('actionSub');
   var btnSelector = document.getElementById('btnSelector');
   var btnDive = document.getElementById('btnDive'); // v4 (15 §5): dedicated DIVE button
+  var btnSpecial = document.getElementById('btnSpecial'); // v5 modifier
   var joyBase = document.getElementById('joyBase');
   var joyNub = document.getElementById('joyNub');
   var builderEl = document.getElementById('builder');
@@ -8201,6 +8383,16 @@ window.MODEL_B64 = 'Z2xURgIAAAAMMhgAlKAEAEpTT057CiJhc3NldCI6IHsKImdlbmVyYXRvciI6
   // writes these each frame so the 2D overlay and the 3D camera agree.
   var swayX = 0, swayY = 0;
   function project(x, y, z) {
+    if (typeof THREE !== 'undefined' && T3 && T3.cam && T3.cam.isOrthographicCamera) {
+      if (!project._v) project._v = new THREE.Vector3();
+      project._v.set(x, y, z).project(T3.cam);
+      return {
+        x: (project._v.x * 0.5 + 0.5) * 1280,
+        y: (-project._v.y * 0.5 + 0.5) * 720,
+        depth: project._v.z,
+        scale: 76
+      };
+    }
     var vx = x - 9 - swayX, vy = y - 14.58 - swayY, vz = z - 26.55;
     var depth = vy * (-SIN32) + vz * (-COS32);
     var rx = vx;
@@ -8592,12 +8784,23 @@ window.MODEL_B64 = 'Z2xURgIAAAAMMhgAlKAEAEpTT057CiJhc3NldCI6IHsKImdlbmVyYXRvciI6
     ctx.strokeStyle = color; ctx.lineWidth = width; ctx.stroke();
     ctx.restore();
   }
+  function landingColor(st, x, z) {
+    var ctrl = st.athletes[st.selected];
+    if (!ctrl) return '#FF4D8D';
+    return P.dist2(ctrl.x, ctrl.z, x, z) <= P.rDig(ctrl.eff.D, ctrl.sliders.l) ? '#00E5FF' : '#FF4D8D';
+  }
+  function drawLandingRing(st, x, z) {
+    var u = (st.flight && st.flight.dur) ? P.clamp(st.flight.t / st.flight.dur, 0, 1) : 0;
+    ringOnFloor(x, z, 0.78, landingColor(st, x, z), 3, 0.95);
+    ringOnFloor(x, z, 0.62 * (1 - u) + 0.16 * u, '#ffffff', 2, 0.9);
+  }
   function drawFloorMarkers(st, t) {
     // Serve landing marker (pulsing 1 Hz) during aim/charge.
     if ((st.phase === 'serveWindup' || st.phase === 'serveCharge') && !st.special) {
       var lm = P.serveAimLanding(st, st.serveAim, st.serving);
       var pulse = 1 + 0.15 * (0.5 + 0.5 * Math.sin(t * 0.001 * Math.PI * 2));
-      ringOnFloor(lm.x, lm.z, 0.50 * pulse, st.serving === 0 ? ACCENT : '#ffffff', 3, 0.8); // v3: cyan = player's landing, white = opponent's
+      ringOnFloor(lm.x, lm.z, 0.50 * pulse, st.serving === 0 ? ACCENT : '#ffffff', 3, 0.8);
+      drawLandingRing(st, lm.x, lm.z);
     }
     // Dive landing-spot ring at the projected landing point while a dive is in flight.
     if (st.spikePlan && st.spikePlan.landing) {
@@ -8608,12 +8811,17 @@ window.MODEL_B64 = 'Z2xURgIAAAAMMhgAlKAEAEpTT057CiJhc3NldCI6IHsKImdlbmVyYXRvciI6
     }
     // Free-ball landing ring.
     if (st.freeBall && (st.phase === 'freeBallFlight' || st.phase === 'freeBallArrive')) {
-      ringOnFloor(st.freeBall.target.x, st.freeBall.target.z, 0.50, st.freeBall.team === 0 ? ACCENT : '#ffffff', 3, 0.8);
+      drawLandingRing(st, st.freeBall.target.x, st.freeBall.target.z);
     }
-    // v3 NEW — spike landing ring: same ring treatment as the serve, from the moment the
-    // ball crosses the net, so the defender no longer infers the landing from flight + lane.
-    if (st.phase === 'spikeFlight' && st.spikePlan && st.spikePlan.landing && st.flight && st.flight.t >= st.flight.dur / 2) {
-      ringOnFloor(st.spikePlan.landing.x, st.spikePlan.landing.z, 0.50, st.defend === 0 ? ACCENT : '#ffffff', 3, 0.8);
+    if ((st.phase === 'spikeWindup' || st.phase === 'spikeFlight') && st.spikePlan && st.spikePlan.landing) {
+      drawLandingRing(st, st.spikePlan.landing.x, st.spikePlan.landing.z);
+    }
+    if (st.phase === 'serveFlight' && st.receive && st.receive.landing) {
+      drawLandingRing(st, st.receive.landing.x, st.receive.landing.z);
+    }
+    if (st.v5 && st.v5.telegraph && st.athletes[st.v5.telegraph.idx]) {
+      var tel = st.athletes[st.v5.telegraph.idx];
+      ringOnFloor(tel.x, tel.z, 1.35, '#FF4D8D', 4, 0.95);
     }
   }
   function drawSelectorRings(st, t) {
@@ -8835,6 +9043,40 @@ window.MODEL_B64 = 'Z2xURgIAAAAMMhgAlKAEAEpTT057CiJhc3NldCI6IHsKImdlbmVyYXRvciI6
     ctx.drawImage(spriteCv, x + w / 2 - 30, y + h - 108, 60, 108);
     ctx.restore();
   }
+  function drawV5Cutin(st) {
+    if (!st.v5cut || !st.v5cut.view) return;
+    var cut = st.v5cut, view = cut.view;
+    ctx.save();
+    ctx.fillStyle = 'rgba(7,11,20,0.72)';
+    ctx.beginPath();
+    ctx.rect(0, 0, 1280, 720);
+    ctx.rect(view.x, view.y, view.w, view.h);
+    ctx.fill('evenodd');
+    ctx.strokeStyle = cut.team === 1 ? '#FF4D8D' : '#00E5FF';
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.moveTo(view.x - 30, view.y + view.h);
+    ctx.lineTo(view.x + view.w + 30, view.y);
+    ctx.stroke();
+    ctx.lineWidth = 2;
+    for (var i = 0; i < 4; i++) {
+      ctx.beginPath();
+      ctx.moveTo(view.x - 70, view.y + view.h - 16 - i * 16);
+      ctx.lineTo(view.x + view.w + 50, view.y + 24 - i * 12);
+      ctx.stroke();
+    }
+    var names = { slam: 'SPECIAL SLAM', block: 'SUPER BLOCK', dive: 'SUPER DIVE', pass: 'SPECIAL PASS' };
+    ctx.font = 'bold 26px system-ui, sans-serif';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.textAlign = 'left';
+    ctx.fillText(names[cut.kind] || 'SPECIAL', view.x, Math.max(28, view.y - 10));
+    var pips = Math.min(4, st.combo || 0);
+    for (var p = 0; p < pips; p++) {
+      ctx.fillStyle = '#00E5FF';
+      ctx.fillRect(view.x + p * 16, view.y + view.h + 8, 10, 10);
+    }
+    ctx.restore();
+  }
   function drawMeter(st) {
     var sp = st.special;
     if (!sp || (sp.stage !== 'slow' && sp.stage !== 'meter')) return;
@@ -8940,6 +9182,32 @@ window.MODEL_B64 = 'Z2xURgIAAAAMMhgAlKAEAEpTT057CiJhc3NldCI6IHsKImdlbmVyYXRvciI6
       else { ctx.strokeStyle = flashRed ? '#FF2E2E' : 'rgba(255,255,255,0.45)'; ctx.lineWidth = 1.5; ctx.stroke(); }
     }
     ctx.restore();
+    // v5 special charges — four pips, separate from the POWER bar.
+    if (st.v5) {
+      var labels = ['P', 'S', 'B', 'D'];
+      var keys = ['pass', 'slam', 'block', 'dive'];
+      ctx.save();
+      ctx.font = 'bold 11px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      for (var ci = 0; ci < 4; ci++) {
+        var val = st.v5.charges[0][keys[ci]];
+        var cx = 560 + ci * 28;
+        ctx.beginPath(); ctx.arc(cx, 118, 8, 0, Math.PI * 2);
+        ctx.fillStyle = val >= 100 ? (keys[ci] === 'slam' ? '#FF4D8D' : '#00E5FF') : 'rgba(255,255,255,0.12)';
+        ctx.fill();
+        if (val < 100 && val > 0) {
+          ctx.strokeStyle = '#00E5FF'; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.arc(cx, 118, 8, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * (val / 100)); ctx.stroke();
+        }
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillText(labels[ci], cx, 136);
+        var opp = st.v5.charges[1][keys[ci]];
+        ctx.beginPath(); ctx.arc(1100 + ci * 16, 118, 4, 0, Math.PI * 2);
+        ctx.fillStyle = opp >= 100 ? '#FF4D8D' : 'rgba(255,255,255,0.2)';
+        ctx.fill();
+      }
+      ctx.restore();
+    }
   }
   function drawMatchEnd(st, t) {
     // v3 (§4.5): words first, then the final score as numerals. No diamond rows.
@@ -8987,6 +9255,7 @@ window.MODEL_B64 = 'Z2xURgIAAAAMMhgAlKAEAEpTT057CiJhc3NldCI6IHsKImdlbmVyYXRvciI6
             ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, H); ctx.restore();
           }
           drawPrompt(st);
+          drawV5Cutin(st);
           drawHUD(st, t);
           if (st.matchOver) drawMatchEnd(st, t);
         }
@@ -9028,6 +9297,7 @@ window.MODEL_B64 = 'Z2xURgIAAAAMMhgAlKAEAEpTT057CiJhc3NldCI6IHsKImdlbmVyYXRvciI6
       ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, H); ctx.restore();
     }
     drawPrompt(st);
+    drawV5Cutin(st);
     drawHUD(st, t);
     if (st.matchOver) drawMatchEnd(st, t);
     ctx.restore();
@@ -9267,8 +9537,8 @@ var THREE_MAT_COLOR = {
   Brown_02: [0.14, 0.16, 0.18], Gold: [0.79, 0.64, 0.15]
 };
 var THREE_KIT_COLOR = [
-  [0.949, 0.949, 0.949], // team 0: white #F2F2F2
-  [0.090, 0.098, 0.110]  // team 1: black #17191C
+  [0.93, 0.97, 1.00], // team 0: white with a cyan lift
+  [0.14, 0.07, 0.12]  // team 1: black with a magenta lift
 ];
 var THREE_HAIR_COLOR = [
   [0.29, 0.18, 0.11], // brown #4A2F1D
@@ -9276,7 +9546,7 @@ var THREE_HAIR_COLOR = [
   [0.79, 0.64, 0.15]  // blonde #C9A227
 ];
 var THREE_MODEL_H = 1.828; // measured: Adventurer height in tiles after x100
-var THREE_BASE_SCALE = 1.70 / THREE_MODEL_H; // 0.930 — athlete 1.70 tiles
+var THREE_BASE_SCALE = 1.85 / THREE_MODEL_H; // v5: 1.85 tiles (was 1.70)
 var THREE_ROLE_SCALE = { spiker: 1.00, blocker: 1.05, libero: 0.95 }; // §9.3: within ±5%
 
 function threeMergeGeometry(gltf) {
@@ -9357,7 +9627,7 @@ function threeBuildAthletes(gltf, toonMat, hullMat) {
     // skeleton, black, BackSide, scaled 1.03 about the character centre
     // (y ~0.85 tiles = 0.0085 in the holder's x100 units).
     var hullGroup = new THREE.Group();
-    hullGroup.position.set(0, 0.0085, 0); hullGroup.scale.setScalar(1.03);
+    hullGroup.position.set(0, 0.0085, 0); hullGroup.scale.setScalar(1.045);
     clone.children[0].add(hullGroup);
     var hull = new THREE.SkinnedMesh(geo, hullMat);
     hull.frustumCulled = false;
@@ -9497,8 +9767,18 @@ var THREE_POSES = {
   }
 };
 // Parent-first order for the pose pass (parents before children).
-var THREE_POSE_ORDER = ['Hips', 'UpperArmL', 'UpperArmR', 'LowerArmL', 'LowerArmR',
-  'UpperLegL', 'UpperLegR', 'LowerLegL', 'LowerLegR', 'FootL', 'FootR'];
+var THREE_POSE_ORDER = ['Hips', 'Chest', 'Neck', 'Head', 'UpperArmL', 'UpperArmR', 'LowerArmL', 'LowerArmR',
+  'HandL', 'HandR', 'UpperLegL', 'UpperLegR', 'LowerLegL', 'LowerLegR', 'FootL', 'FootR'];
+var THREE_POSE_EXTRA = {
+  ready: { Chest: [0, 0.98, 0.18], Neck: [0, 1, 0.08], Head: [0, 0.98, 0.14] },
+  pass: { Chest: [0, 0.9, 0.42], Neck: [0, 0.94, 0.32], Head: [0, 0.9, 0.38], HandL: [0, -0.2, 1], HandR: [0, -0.2, 1] },
+  windup: { Chest: [0.22, 0.84, -0.48], Neck: [0, 0.88, -0.4], Head: [0.1, 0.82, -0.5] },
+  jump: { Chest: [0.28, 0.72, -0.6], Neck: [0, 0.78, -0.55], Head: [0, 0.7, -0.65], HandR: [0.15, 1, 0.1] },
+  block: { Chest: [0, 1, 0.06], Neck: [0, 1, 0], Head: [0, 1, 0.08], HandL: [0.35, 1, 0.1], HandR: [-0.35, 1, 0.1] },
+  dive: { Chest: [0, 0.12, 0.99], Neck: [0, 0.18, 0.98], Head: [0, 0.22, 0.97], HandL: [0, 0.08, 1], HandR: [0, 0.08, 1] },
+  serve: { Chest: [0.12, 0.94, -0.28], Neck: [0, 0.94, -0.25], Head: [0, 0.88, -0.4] },
+  serveAim: { Chest: [0.08, 0.96, -0.2], Neck: [0, 0.96, -0.16], Head: [0, 0.92, -0.28] }
+};
 var _threeV1 = null, _threeV2 = null, _threeQ1 = null, _threeQ2 = null, _threeQ3 = null;
 
 function threeCharQuat(ath, bone) {
@@ -9536,8 +9816,10 @@ function threeApplyPose(ath, poseName, w, k, dt) {
     var bone = ath.bones[name];
     if (!bone) continue;
     var target = null;
-    if (pose && pose[name]) {
-      var qLocal = threeAimLocal(ath, bone, pose[name], w);
+    var dir = (pose && pose[name]) || (THREE_POSE_EXTRA[poseName] && THREE_POSE_EXTRA[poseName][name]);
+    if (pose && pose[name]) dir = pose[name];
+    if (dir) {
+      var qLocal = threeAimLocal(ath, bone, dir, w);
       if (qLocal) {
         var qClip = bone.quaternion.clone();
         target = qClip.clone().invert().multiply(qLocal); // offset: clip -> pose
@@ -9586,9 +9868,17 @@ function threeInit() {
   renderer.autoClear = true;
   renderer.setClearColor(0x0c141d); // stage background while the scene loads
   var scene = new THREE.Scene();
-  var cam = new THREE.PerspectiveCamera(32, 1280 / 720, 0.1, 120);
-  cam.position.set(9, 14.58, 26.55); // spec-locked (§8.1)
+  var cam = new THREE.OrthographicCamera(-8.44, 8.44, 4.75, -4.75, 0.1, 120);
+  cam.position.set(9, 14.58, 26.55); // azimuth 0, elevation 32 — unchanged
   cam.lookAt(9, 0.80, 4.5);
+  function threeFitOrtho(camera) {
+    var F = 9.5, aspect = 1280 / 720;
+    camera.left = -F * aspect / 2; camera.right = F * aspect / 2;
+    camera.top = F / 2; camera.bottom = -F / 2;
+    camera.near = 0.1; camera.far = 120;
+    camera.updateProjectionMatrix();
+  }
+  threeFitOrtho(cam);
   scene.add(cam);
   // Lighting (§10.2 exact): 1x DirectionalLight (2.2, no shadows) + 1x
   // HemisphereLight (0.7). Character material is MeshToonMaterial + 3-step
@@ -9599,9 +9889,9 @@ function threeInit() {
   scene.add(dir); scene.add(dir.target);
   var hemi = new THREE.HemisphereLight(0xbfefff, 0x1a2028, 0.7);
   scene.add(hemi);
-  // 3-step gradient ramp for the toon material (§10.2)
-  var rampData = new Uint8Array([70, 70, 70, 150, 150, 150, 255, 255, 255]);
-  var ramp = new THREE.DataTexture(rampData, 3, 1, THREE.RGBFormat);
+  // v5: 4-step toon ramp (shadow / mid / light / hot)
+  var rampData = new Uint8Array([45, 45, 45, 110, 110, 110, 180, 180, 180, 255, 255, 255]);
+  var ramp = new THREE.DataTexture(rampData, 4, 1, THREE.RGBFormat);
   ramp.minFilter = THREE.NearestFilter; ramp.magFilter = THREE.NearestFilter;
   ramp.needsUpdate = true;
   var toonMat = new THREE.MeshToonMaterial({ color: 0xffffff, vertexColors: true, gradientMap: ramp });
@@ -9621,7 +9911,7 @@ function threeInit() {
   scene.add(net);
   // --- ball: sphere r 0.24, toon + map, emissive driven per frame ---
   var ballMesh = new THREE.Mesh(
-    new THREE.SphereGeometry(0.24, 24, 16),
+    new THREE.SphereGeometry(0.27, 24, 16),
     new THREE.MeshToonMaterial({ map: threeBallTexture(), gradientMap: ramp,
       emissive: 0xff4d8d, emissiveIntensity: 0 }));
   ballMesh.frustumCulled = false;
@@ -9715,8 +10005,10 @@ function threeInit() {
   var birds = new THREE.Mesh(birdGeo, new THREE.MeshBasicMaterial({ color: 0x111111 }));
   birds.position.set(9, 7, -9);
   scene.add(birds);
+  var portraitCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 30);
+  scene.add(portraitCam);
   T3 = {
-    renderer: renderer, scene: scene, cam: cam, toonMat: toonMat, hullMat: hullMat,
+    renderer: renderer, scene: scene, cam: cam, portraitCam: portraitCam, toonMat: toonMat, hullMat: hullMat,
     ramp: ramp, ballMesh: ballMesh, trail: trail, blobMesh: blobMesh,
     glow: glow, particles: particles, particleState: particleState,
     clouds: clouds, cloudTex: cloudTex, fogBand: fogBand, fogTex: fogTex,
@@ -9871,17 +10163,23 @@ function renderThree(st, t, dt, shakeX, shakeY) {
         ath.runAction.weight = runW;
         ath.mixer.update(dt / 1000);
       }
-      // Pose offsets (eased, ~50 ms time constant).
-      var k = 1 - Math.exp(-dt / 50);
+      // v5 Option B (Blender clips blocked): strike eases in faster, recover eases out slower.
+      // Timing windows are not touched — this only changes pose interpolation.
+      var easeMs = (ath.poseName === 'jump' || ath.poseName === 'block' || ath.poseName === 'dive') ? 28
+        : (ath.poseName === 'ready' || ath.poseName === 'prone' || ath.poseName === 'pass') ? 80 : 48;
+      var k = 1 - Math.exp(-dt / easeMs);
       threeApplyPose(ath, ath.poseName, ath.poseW, k, dt);
       threeRepositionFeet(ath, ath.poseW);
       // Group transform: logic position + jump height, facing, role scale.
-      var roleScale = THREE_ROLE_SCALE[a.role] || 1;
+      var roleScale = THREE_ROLE_SCALE[a.arch] || THREE_ROLE_SCALE[a.role] || 1;
+      var big = 1;
+      if (a.v5big > 0) big = 1.18 + 0.22 * Math.min(1, a.v5big / 1100);
+      if (st.v5cut && st.v5cut.actor === a) big = st.v5cut.kind === 'slam' ? 1.45 : 1.28;
       var squash = 1 + (a.squash || 0) * 0.15;
-      var sy = (1 - (a.squash || 0) * 0.18) * THREE_BASE_SCALE * roleScale;
+      var sy = (1 - (a.squash || 0) * 0.18) * THREE_BASE_SCALE * roleScale * big;
       ath.group.position.set(a.x, a.jumpY || 0, a.z);
       ath.group.rotation.y = a.team === 0 ? Math.PI / 2 : -Math.PI / 2;
-      ath.group.scale.set(THREE_BASE_SCALE * roleScale, sy, THREE_BASE_SCALE * roleScale / squash);
+      ath.group.scale.set(THREE_BASE_SCALE * roleScale * big, sy, THREE_BASE_SCALE * roleScale * big / squash);
       // Blob shadow for this athlete (scale-only height cue: InstancedMesh
       // has no per-instance opacity, so the blob shrinks as the athlete
       // rises — the height cue, documented as a minor deviation).
@@ -9902,6 +10200,28 @@ function renderThree(st, t, dt, shakeX, shakeY) {
     s.blobMesh.instanceMatrix.needsUpdate = true;
   }
   s.renderer.render(s.scene, s.cam);
+  if (st && st.v5cut && st.v5cut.actor && st.v5cut.view && s.portraitCam) {
+    var cut = st.v5cut, actor = cut.actor, view = cut.view;
+    var pc = s.portraitCam;
+    var face = actor.team === 0 ? 1 : -1;
+    var ay = (actor.jumpY || 0) + 1.05;
+    pc.position.set(actor.x + face * 3.4, ay, actor.z);
+    pc.lookAt(actor.x, ay, actor.z);
+    var fh = cut.kind === 'slam' ? 2.7 : 2.45;
+    var asp = view.w / view.h;
+    pc.left = -fh * asp / 2; pc.right = fh * asp / 2; pc.top = fh / 2; pc.bottom = -fh / 2;
+    pc.updateProjectionMatrix();
+    var glY = 720 - (view.y + view.h);
+    s.renderer.autoClear = false;
+    s.renderer.setScissorTest(true);
+    s.renderer.setViewport(view.x, glY, view.w, view.h);
+    s.renderer.setScissor(view.x, glY, view.w, view.h);
+    s.renderer.clear();
+    s.renderer.render(s.scene, pc);
+    s.renderer.setScissorTest(false);
+    s.renderer.setViewport(0, 0, 1280, 720);
+    s.renderer.autoClear = true;
+  }
   // The 2D canvas draws the HUD overlay on top (its background is set to
   // transparent once threeState is 'ready'); render() in blk2 calls the 2D
   // draw functions after this, so nothing here touches the 2D canvas.
@@ -9909,6 +10229,7 @@ function renderThree(st, t, dt, shakeX, shakeY) {
 
   // --- builder screen (the only text in the prototype) ---
   var squad = null;
+  var playMode = 'easy';
   var lastTelemetry = null;
   var matchEndLogged = false;
   function deepCopy(o) { return JSON.parse(JSON.stringify(o)); }
@@ -9923,22 +10244,28 @@ function renderThree(st, t, dt, shakeX, shakeY) {
   function buildStartScreen() {
     squad = squad || deepCopy(P.defaultSquad());
     builderEl.style.display = 'block';
-    [btnAction, btnSelector, btnDive].forEach(function (b) { b.style.display = 'none'; });
+    [btnAction, btnSelector, btnDive, btnSpecial].forEach(function (b) { b.style.display = 'none'; });
     var names = squad.map(function (at) { return P.ARCHETYPES[at.arch].name.toUpperCase(); }).join(' \u00b7 ');
     builderEl.innerHTML =
       '<h1>SPIKE 2100</h1>' +
-      '<p class="sub" style="font-size:16px;color:#e8f2f4;">First to 15, win by 2. One button, one prompt \u2014 just play.</p>' +
+      '<p class="sub" style="font-size:16px;color:#e8f2f4;">First to 15, win by 2. v5 — bigger court, specials you earn.</p>' +
       '<p class="sub" style="font-size:15px;">Your squad: ' + names + ' \u2014 ready to play.</p>' +
-      '<button id="startBtn" style="width:320px;height:72px;font-size:28px;margin:24px auto 12px;">\u25b6 START</button>' +
+      '<div style="display:flex;gap:10px;justify-content:center;margin-top:8px;">' +
+      '<button id="modeEasy" style="width:140px;height:40px;font-weight:700;border-radius:8px;border:2px solid #00E5FF;background:' + (playMode === 'easy' ? '#00E5FF' : '#16222a') + ';color:' + (playMode === 'easy' ? '#04222a' : '#fff') + ';">EASY</button>' +
+      '<button id="modeManual" style="width:140px;height:40px;font-weight:700;border-radius:8px;border:2px solid #00E5FF;background:' + (playMode === 'manual' ? '#00E5FF' : '#16222a') + ';color:' + (playMode === 'manual' ? '#04222a' : '#fff') + ';">MANUAL</button>' +
+      '</div>' +
+      '<button id="startBtn" style="width:320px;height:72px;font-size:28px;margin:18px auto 12px;">\u25b6 START</button>' +
       '<button id="changeSquadBtn" style="display:block;width:240px;height:48px;margin:0 auto;font-size:16px;font-weight:700;background:#22333d;color:#fff;border:1px solid #3a5563;border-radius:10px;cursor:pointer;">CHANGE SQUAD</button>' +
-      '<p class="hint">Left side moves you. The big button does what the prompt says. Watch the prompt.</p>';
+      '<p class="hint">EASY: teammates play their part. MANUAL: nothing on your side is automatic. SPECIAL modifies an armed action — it never fires by itself.</p>';
+    document.getElementById('modeEasy').addEventListener('click', function () { playMode = 'easy'; snd('click'); buildStartScreen(); });
+    document.getElementById('modeManual').addEventListener('click', function () { playMode = 'manual'; snd('click'); buildStartScreen(); });
     document.getElementById('startBtn').addEventListener('click', function () { snd('click'); startMatch(); });
     document.getElementById('changeSquadBtn').addEventListener('click', function () { snd('click'); buildBuilder(); });
   }
   function buildBuilder() {
     squad = squad || deepCopy(P.defaultSquad());
     builderEl.style.display = 'block';
-    [btnAction, btnSelector, btnDive].forEach(function (b) { b.style.display = 'none'; });
+    [btnAction, btnSelector, btnDive, btnSpecial].forEach(function (b) { b.style.display = 'none'; });
     var html = '<h1>SPIKE 2100 — SQUAD BUILDER</h1>' +
       '<p class="sub">Manager pool: <b>150 points</b>, shared across all three athletes. First to 15, win by 2, cap 21. Pick 3 archetypes (duplicates allowed), then spend the remainder on attributes and body sliders. Schema 05-v2.</p>' +
       '<div class="panels">';
@@ -10051,15 +10378,15 @@ function renderThree(st, t, dt, shakeX, shakeY) {
   var keyStick = { x: 0, z: 0 };
   // Button hold state: {down:bool, held:ms, upEdge:bool} — consumed once per frame.
   function makeBtnState() { return { down: false, held: 0, upEdge: false, downEdge: false }; }
-  var btnState = { action: makeBtnState(), dive: makeBtnState() }; // v4: ACTION + DIVE + SELECTOR
+  var btnState = { action: makeBtnState(), dive: makeBtnState(), special: makeBtnState() };
   var selectorEdge = false;
   var aimCycle = 0;
   function startMatch() {
     var seed = (Date.now() % 100000) | 0;
-    match = P.newMatch(deepCopy(squad), P.aiSquad(), seed);
+    match = P.newMatch(deepCopy(squad), P.aiSquad(), seed, playMode);
     matchEndLogged = false;
     builderEl.style.display = 'none';
-    [btnAction, btnSelector, btnDive].forEach(function (b) { b.style.display = 'flex'; });
+    [btnAction, btnSelector, btnDive, btnSpecial].forEach(function (b) { b.style.display = 'flex'; });
   }
   function toBuilder() {
     match = null;
@@ -10085,6 +10412,7 @@ function renderThree(st, t, dt, shakeX, shakeY) {
   }
   bindHoldButton(btnAction, 'action'); // v3: ACTION only — hold semantics + tap path, routed per verb in frame()
   bindHoldButton(btnDive, 'dive'); // v4 (15 §5.2): DIVE feeds inp.dive directly every frame, never via actionVerb
+  bindHoldButton(btnSpecial, 'special');
   btnSelector.addEventListener('pointerdown', function (e) {
     e.preventDefault();
     if (!match || match.matchOver) return;
@@ -10131,6 +10459,7 @@ function renderThree(st, t, dt, shakeX, shakeY) {
     else if (e.code === 'KeyQ' || e.code === 'Tab') { e.preventDefault(); selectorEdge = true; }
     else if (e.code === 'KeyE') { aimCycle = 1; }
     else if (e.code === 'KeyK') { if (!btnState.dive.down) { btnState.dive.down = true; btnState.dive.held = 0; btnState.dive.downEdge = true; } }
+    else if (e.code === 'KeyF') { if (!btnState.special.down) { btnState.special.down = true; btnState.special.held = 0; btnState.special.downEdge = true; } }
     if (e.code === 'KeyW' || e.code === 'ArrowUp') keyStick.z = -1;
     if (e.code === 'KeyS' || e.code === 'ArrowDown') keyStick.z = 1;
     if (e.code === 'KeyA' || e.code === 'ArrowLeft') keyStick.x = -1;
@@ -10140,6 +10469,7 @@ function renderThree(st, t, dt, shakeX, shakeY) {
     if (e.code === 'Space' && btnState.action.down) { btnState.action.down = false; btnState.action.upEdge = true; }
     else if (e.code === 'KeyJ' && btnState.action.down) { btnState.action.down = false; btnState.action.upEdge = true; }
     if (e.code === 'KeyK' && btnState.dive.down) { btnState.dive.down = false; btnState.dive.upEdge = true; }
+    if (e.code === 'KeyF' && btnState.special.down) { btnState.special.down = false; btnState.special.upEdge = true; }
     if (e.code === 'KeyW' || e.code === 'ArrowUp') keyStick.z = 0;
     if (e.code === 'KeyS' || e.code === 'ArrowDown') keyStick.z = 0;
     if (e.code === 'KeyA' || e.code === 'ArrowLeft') keyStick.x = 0;
@@ -10156,11 +10486,11 @@ function renderThree(st, t, dt, shakeX, shakeY) {
       return P.dist2(ctrl.x, ctrl.z, x, z) <= P.rDig(ctrl.eff.D, ctrl.sliders.l);
     }
     if ((st.phase === 'serveWindup' || st.phase === 'serveCharge') && st.serving === 0) {
-      return (ctrl && ctrl.slot === 2) ? 'SERVE' : 'READY';
+      return (ctrl && ctrl.slot === 2) ? 'SLAM' : 'READY';
     }
     if (st.phase === 'spikeWindup' && st.attack === 0) {
       var spk = P.teamSpiker(st, 0);
-      return (ctrl && spk && ctrl === spk) ? 'SPIKE' : 'READY';
+      return (ctrl && spk && ctrl === spk) ? 'SLAM' : 'READY';
     }
     if (st.defend === 0 && (st.phase === 'spikeWindup' || st.phase === 'spikeFlight')) {
       var blk = (st.spikePlan && st.spikePlan.blockerIdx != null) ? st.athletes[st.spikePlan.blockerIdx] : null;
@@ -10170,6 +10500,7 @@ function renderThree(st, t, dt, shakeX, shakeY) {
       // v4 (15 §3.1): ACTION never offers DIVE — the dedicated DIVE button owns it.
       if (st.phase === 'spikeFlight' && st.defense && !st.defense.digPress &&
           st.spikePlan && inRange(st.spikePlan.landing.x, st.spikePlan.landing.z)) return 'PASS';
+      if (diveLive(st)) return 'PASS';
       return 'READY';
     }
     if (st.phase === 'serveFlight' && (1 - st.serving) === 0 && st.receive && !st.receive.resolved &&
@@ -10178,6 +10509,7 @@ function renderThree(st, t, dt, shakeX, shakeY) {
         inRange(st.freeBall.target.x, st.freeBall.target.z)) return 'PASS';
     if (st.phase === 'looseBall' && st.loose && st.loose.team === 0 &&
         inRange(st.ball.x, st.ball.z)) return 'PASS';
+    if (diveLive(st)) return 'PASS';
     return 'READY';
   }
   // v4 (15 §3.1/§5.3): DIVE is live exactly when a dive is available — rescue context
@@ -10200,11 +10532,16 @@ function renderThree(st, t, dt, shakeX, shakeY) {
     if (!st || st.matchOver) return null;
     if (st.timeMs < (st.suppressPromptUntil || 0)) return null; // AI callout owns the screen
     var v = actionVerb(st);
-    if (v === 'SERVE') return 'YOUR SERVE \u2014 HOLD TO CHARGE';
+    var serveUp = st.phase === 'serveWindup' || st.phase === 'serveCharge';
+    if (v === 'SLAM' && serveUp) return 'YOUR SERVE \u2014 HOLD TO CHARGE';
+    if (v === 'SLAM') return 'SLAM! \u2014 RELEASE AT THE TOP';
+    if (v === 'PASS' && diveLive(st) && v !== 'BLOCK') {
+      var standing = false;
+      if (st.phase === 'spikeFlight' && st.spikePlan) standing = P.dist2(st.athletes[st.selected].x, st.athletes[st.selected].z, st.spikePlan.landing.x, st.spikePlan.landing.z) <= P.rDig(st.athletes[st.selected].eff.D, st.athletes[st.selected].sliders.l);
+      if (!standing) return 'PASS \u2014 GO GET IT';
+    }
     if (v === 'PASS') return 'PASS NOW';
-    if (v === 'SPIKE') return 'SPIKE! \u2014 RELEASE AT THE TOP';
     if (v === 'BLOCK') return 'BLOCK!';
-    if (v === 'READY' && diveLive(st)) return 'DIVE!';
     return null;
   }
   function drawPrompt(st) {
@@ -10231,6 +10568,15 @@ function renderThree(st, t, dt, shakeX, shakeY) {
     btnDive.classList.toggle('lit', live);
     btnDive.classList.toggle('dim', !live);
   }
+  function updateSpecialButton(st) {
+    if (!st || !st.v5 || !btnSpecial) return;
+    var c = st.v5.charges[0];
+    var armed = c.pass >= 100 || c.slam >= 100 || c.block >= 100 || c.dive >= 100;
+    btnSpecial.classList.toggle('armed', armed);
+    btnSpecial.classList.toggle('dim', !armed);
+    btnSpecial.classList.toggle('slam', c.slam >= 100);
+    btnAction.classList.toggle('pipon', (actionVerb(st) === 'SLAM' && c.slam >= 100) || (actionVerb(st) === 'PASS' && (c.pass >= 100 || c.dive >= 100)) || (actionVerb(st) === 'BLOCK' && c.block >= 100));
+  }
   // ACTION has exactly two states: live (cyan ring, word lit) and READY (30% opacity, grey ring).
   function updateActionButton(st) {
     if (!st) return;
@@ -10238,8 +10584,8 @@ function renderThree(st, t, dt, shakeX, shakeY) {
     var live = v !== 'READY';
     btnAction.classList.toggle('lit', live);
     btnAction.classList.toggle('dim', !live);
-    actionWord.textContent = v;
-    actionSub.textContent = (v === 'SERVE' || v === 'SPIKE') ? 'HOLD' : '';
+    actionWord.textContent = v === 'SLAM' ? 'SLAM' : v;
+    actionSub.textContent = (v === 'SLAM') ? 'HOLD' : (v === 'PASS' && diveLive(st) ? 'DIVE' : '');
   }
   var SOUND_EVENTS = {
     whistle: 'whistle', chime: 'chime', cueRiser: 'cueRiser', thump: 'thump',
@@ -10248,7 +10594,8 @@ function renderThree(st, t, dt, shakeX, shakeY) {
     spikeHit: 'spikeHit', perfectServe: 'perfectServe', blockRoof: 'blockRoof', aim: 'click', // v3: prompt appear + serve aim cycle
     diveSaveSnd: 'diveSave', faultThud: 'faultThud', crack: 'crack',
     point: 'pointScore', powerSlam: 'powerSlam', aiBlock: 'aiBlock', autoDive: 'aiDive', // v3: point callout + POWER SLAM + AI announcements
-    aiPass: 'aiPass', selector: 'switchTick', divePress: 'divePress' // v4: AI-pass announcement + switch tick + player dive-press whoosh
+    aiPass: 'aiPass', selector: 'switchTick', divePress: 'divePress',
+    specialActivate: 'cueRiser'
   };
   var last = 0;
   var prevEvents = { spike: 0, blockRoof: 0, diveSave: 0, perfect: 0 };
@@ -10260,6 +10607,13 @@ function renderThree(st, t, dt, shakeX, shakeY) {
     if (match) {
       if (btnState.action.down) btnState.action.held += dt;
       if (btnState.dive.down) btnState.dive.held += dt;
+      if (btnState.special.down) btnState.special.held += dt;
+      if (btnState.special.downEdge && match.v5) {
+        match.v5.specialAt = match.timeMs;
+        var armedAny = false, cc = match.v5.charges[0];
+        if (cc.pass >= 100 || cc.slam >= 100 || cc.block >= 100 || cc.dive >= 100) armedAny = true;
+        if (!armedAny) { match.shake = 2; match.shakeT = 90; }
+      }
       // v3: ACTION is routed to exactly one verb channel per frame, by the current verb.
       // v4 (15 §3.1/§5.2): DIVE is NOT routed through actionVerb — it feeds inp.dive directly.
       var verb = actionVerb(match);
@@ -10274,12 +10628,14 @@ function renderThree(st, t, dt, shakeX, shakeY) {
         block: { down: false },
         selector: selectorEdge
       };
-      if (verb === 'SERVE' || verb === 'SPIKE') inp.slam = { down: act.downEdge, up: act.upEdge, held: act.down };
+      if (verb === 'SLAM') inp.slam = { down: act.downEdge, up: act.upEdge, held: act.down };
+      else if (verb === 'PASS' && diveLive(match)) inp.dive = { down: act.downEdge || dvb.downEdge, up: act.upEdge || dvb.upEdge, held: act.down || dvb.down };
       else if (verb === 'PASS') inp.pass = { down: act.downEdge, up: act.upEdge, held: act.down };
       else if (verb === 'BLOCK') inp.block = { down: act.downEdge };
       aimCycle = 0; selectorEdge = false;
       act.downEdge = false; act.upEdge = false;
       dvb.downEdge = false; dvb.upEdge = false;
+      btnState.special.downEdge = false; btnState.special.upEdge = false;
       // Serve aim cycling via stick (left/right) during serve phases.
       if ((match.phase === 'serveWindup' || match.phase === 'serveCharge') && Math.abs(inp.stick.x) > 0.6) {
         if (!frame._aimLatch) { inp.aimCycle = inp.stick.x > 0 ? 1 : -1; frame._aimLatch = true; }
@@ -10287,7 +10643,7 @@ function renderThree(st, t, dt, shakeX, shakeY) {
       // Movement: controlled athlete, free planar; locked ONLY while SERVE or SPIKE is held
       // (v3 §1.2 — a player can now walk into position while deciding to PASS, BLOCK, or DIVE),
       // and while the server is planted during serve phases.
-      var charging = (verb === 'SERVE' || verb === 'SPIKE') && act.down;
+      var charging = (verb === 'SLAM') && act.down;
       var ctrl = match.athletes[match.selected];
       var servingPlanted = (match.phase === 'serveWindup' || match.phase === 'serveCharge' || match.phase === 'serveFlight') &&
         match.serving === 0 && ctrl && ctrl.slot === 2;
@@ -10301,6 +10657,18 @@ function renderThree(st, t, dt, shakeX, shakeY) {
       while (match.events.length) {
         var e = match.events.shift();
         if (SOUND_EVENTS[e.type]) snd(SOUND_EVENTS[e.type]);
+        if (match.v5) {
+          var ch = match.v5.charges;
+          function addC(team, key, n) {
+            if (team == null || !ch[team] || ch[team][key] >= 100) return;
+            ch[team][key] = Math.min(100, ch[team][key] + n);
+          }
+          if (e.type === 'perfect') addC(e.team, 'pass', 40);
+          else if (e.type === 'good') addC(e.team, 'pass', 25);
+          else if (e.type === 'diveSave') addC(e.team, 'dive', 50);
+          else if (e.type === 'block' && (e.kind === 'roof' || e.kind === 'ai-over' || e.kind === 'ai-stays')) addC(e.team, 'block', 50);
+          else if (e.type === 'point' && (e.reason === 'spike' || e.reason === 'giant-spike' || e.reason === 'block-out')) addC(e.winner, 'slam', e.perfectSpike ? 50 : 34);
+        }
         // Impact particles (render-layer juice, driven by pure events; burst radius +50% in v3).
         if (e.type === 'spike' || e.type === 'perfectSpike') spawnBurst(match.ball.x, match.ball.y, match.ball.z, e.type === 'perfectSpike' ? 25 : 18, '#ffffff');
         if (e.type === 'block' && e.kind === 'roof') spawnBurst(match.ball.x, match.ball.y, match.ball.z, 20, ACCENT);
@@ -10326,6 +10694,7 @@ function renderThree(st, t, dt, shakeX, shakeY) {
       lastPrompt = promptNow;
       updateActionButton(match);
       updateDiveButton(match);
+      updateSpecialButton(match);
       render(match, ts, dt);
     } else {
       render(null, ts, dt);
